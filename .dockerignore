@@ -1,0 +1,8 @@
+node_modules
+**/node_modules
+frontend/dist
+frontend/.angular
+**/.env
+backend/data
+.git
+*.log
