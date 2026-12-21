@@ -3,7 +3,7 @@
   "info": {
     "title": "SoloMate API",
     "version": "1.0.0",
-    "description": "MVP endpoint catalog; see docs/API.md and module Zod validators for complete validation and authorization rules."
+    "description": "MVP endpoint catalog; see README.md and module Zod validators for complete validation and authorization rules."
   },
   "servers": [
     {

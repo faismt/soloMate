@@ -1,132 +1,180 @@
-# SoloMate — Travel solo. Never alone.
+# SoloMate
 
-A working **MEAN-stack startup MVP** for a local Kerala travel company and travel-buddy community. This repository includes the actual Angular frontend, Node.js/Express REST API, MongoDB/Mongoose data layer, Socket.IO chat, local demo storage, development configuration, seed data, automated tests, generated destination imagery and rollout documentation.
+**Find your travel buddy, mate or friend.**
 
-## Quick start on Windows (PowerShell)
+SoloMate is a full-stack **MEAN** web application for a travel-buddy community and small-group tour platform. It combines peer-to-peer travel matching, independent traveler trip plans, interest-based communities, real-time messaging, official tour booking inquiries, and a staff/admin dashboard.
 
-Install Node.js **20.19.6 or newer supported Node 22/24**, npm, and Git. Extract the ZIP and open the **SoloMate** root folder (the folder containing package.json) in Antigravity or VS Code.
+---
 
-```powershell
-node --version
-npm --version
+## Tech Stack
+
+| Layer | Technology | How It Is Used |
+| --- | --- | --- |
+| **Frontend** | Angular 20 (standalone), TypeScript 5.8, RxJS 7.8 | Single-page web app, responsive UI, in-memory auth state, API client, and custom SVG/CSS branding |
+| **Typography** | Google Fonts (`Bricolage Grotesque`, `Instrument Serif`, `Plus Jakarta Sans`) | Display heading, italic editorial accents, and clean UI copy (with system fallbacks) |
+| **Backend API** | Node.js (ESM), Express 5.1 | Modular REST API (`/api/v1`), JSON envelope responses, static serving of the built Angular app |
+| **Real-Time** | Socket.IO 4.8 (`socket.io` + `socket.io-client`) | JWT-authenticated live delivery of private and group chat messages |
+| **Database** | MongoDB + Mongoose 8.16 | Production data store with UUID string IDs, unique indexes, TTL session expiry, and replica-set transactions |
+| **Local Demo Storage** | Built-in JSON file adapter (`backend/src/store.js`) | Zero-setup local development store (`backend/data/solomate.json`) implementing the same repository contract as MongoDB |
+| **Validation & Security** | Zod 3.25, bcryptjs 3.0, jsonwebtoken 9.0, Helmet 8.1, CORS, express-rate-limit 7.5 | Request schema validation, password hashing, JWT + rotating refresh cookies, CSP headers, origin checks, and rate limiting |
+| **Testing** | Node.js test runner (`node --test`), Supertest 7.1 | End-to-end API integration tests using isolated in-memory storage |
+| **Tooling** | npm workspaces, `concurrently`, Angular CLI proxy, Docker / Compose | Unified dev workflow (`npm run dev`), proxy routing, and optional local MongoDB replica set |
+
+---
+
+## Architecture Overview
+
+```text
+Browser (Angular 20)
+   │
+   ├── HTTP /api/v1/* (Bearer JWT + HttpOnly refresh cookie)
+   └── WebSocket /socket.io (JWT auth)
+         │
+         ▼
+Express 5 Server (backend/src/app.js + server.js)
+   ├── auth module      → register, login, refresh rotation, logout, profile
+   ├── travel module    → discovery, plans, matching, join requests, connections, blocks, reports
+   ├── social module    → communities, posts, conversations, messages, notifications
+   └── business module  → tours, departures, bookings, leads, admin operations
+         │
+         ▼
+Repository Adapter (backend/src/store.js)
+   ├── MongoDB / Mongoose (replica-set transactions)
+   └── Local Demo JSON file (atomic file writes, default when MONGODB_URI is unset)
+```
+
+During local development, Angular's dev server (`http://localhost:4200`) proxies `/api` and `/socket.io` to the backend (`http://localhost:4000`) via `frontend/proxy.conf.json`. In built/single-origin mode, Express serves the compiled Angular bundle from `frontend/dist/solomate/browser` directly.
+
+---
+
+## How Key Features Work Technically
+
+### 1. Authentication & Authorization (`backend/src/modules/auth.js`)
+- **Passwords:** Hashed with `bcryptjs` (cost factor 12).
+- **Access tokens:** Short-lived **15-minute JWT** stored only in Angular service memory (not `localStorage`).
+- **Refresh tokens:** 48-byte random token, **hashed in the database**, stored in an **HTTP-only, `SameSite=Strict` cookie**, rotated on every refresh with a 7-day expiry (`Secure` enabled in production HTTPS).
+- **Guards:** Every authenticated route verifies the JWT and active user state; staff/admin permissions are enforced server-side. Cross-origin mutations are checked against `FRONTEND_ORIGIN`.
+- When logged out on initial page load, `POST /api/v1/auth/refresh` returns `401` by design until the user signs in.
+
+### 2. Storage Adapter (`backend/src/store.js`)
+- Both MongoDB (Mongoose) and the local JSON file store expose the same repository interface to API modules.
+- If `MONGODB_URI` is not set, the backend automatically seeds fictional demo data into `backend/data/solomate.json` (ignored by Git).
+- Local file writes are serialized with atomic rename; MongoDB writes use **replica-set transactions**.
+
+### 3. Travel Buddy Matching (`backend/src/modules/travel.js`, `core.js`)
+- **Eligibility:** Both plans must be open, share the same normalized destination, have overlapping dates, belong to active discoverable users, and have no block relationship.
+- **Weighted score (0–100):**
+  - Destination match: `30`
+  - Date overlap ratio: up to `25`
+  - Overlapping budget range: `15`
+  - Shared interests (Jaccard overlap): up to `15`
+  - Same travel style: `10`
+  - Common language: `5`
+- Independent traveler plans are kept separate from official company tours. Joining a plan requires owner approval, which creates its group chat conversation.
+
+### 4. Communities & Real-Time Messaging (`backend/src/modules/social.js`)
+- Community posts are readable and writable only by members; reported posts can be reviewed and hidden by admins.
+- Private 1-on-1 conversations are created only after a connection request is accepted. Blocking hides users from discovery and blocks messaging.
+- Messages are sent via authorized HTTP `POST` (so persistence, permissions, and validation run in one place) and broadcast via Socket.IO to authenticated user rooms. The client also reloads/polls history for resilience.
+
+### 5. Official Tours, Bookings & Inventory (`backend/src/modules/business.js`)
+- Booking totals are **always calculated on the server** from the departure's integer INR price.
+- Pending booking requests do **not** charge money or reserve seats.
+- Admin confirmation runs inside an **atomic transaction** that checks and deducts available seats (preventing overselling under concurrent requests). Cancelling a confirmed booking returns those seats.
+
+---
+
+## API Overview
+
+Base URL: `/api/v1` · Machine-readable spec: `/api/v1/openapi.json`
+
+All responses use a consistent JSON envelope:
+- Success: `{ "success": true, "data": ... }`
+- Error: `{ "success": false, "message": "..." }`
+
+| Module | Key Endpoints |
+| --- | --- |
+| **Health & Auth** | `GET /health`, `POST /auth/register`, `POST /auth/login`, `POST /auth/refresh`, `POST /auth/logout`, `GET /auth/me`, `PATCH /profile` |
+| **Travel & Social** | `GET /travelers`, `GET/POST /plans`, `PUT/DELETE /plans/:id`, `GET /plans/:id/matches`, `POST /plans/:id/join`, `PATCH /plan-requests/:id`, `GET/POST /connections`, `PATCH /connections/:id`, `POST/DELETE /block/:id`, `POST /reports` |
+| **Communities & Chat** | `GET/POST /communities`, `POST/DELETE /communities/:id/join`, `GET/POST /communities/:id/posts`, `DELETE /posts/:id`, `GET /conversations`, `GET/POST /conversations/:id/messages`, `GET /notifications`, `PATCH /notifications/:id` |
+| **Tours & Admin** | `GET /tours`, `POST /leads`, `GET/POST /bookings`, `PATCH /bookings/:id/cancel`, `GET /admin/dashboard`, `GET /admin/bookings`, `PATCH /admin/bookings/:id`, `GET/POST /admin/tours`, `PUT /admin/tours/:id`, `POST /admin/departures`, `PATCH /admin/departures/:id`, `GET/PATCH /admin/leads`, `GET/PATCH /admin/users`, `GET/PATCH /admin/reports` |
+
+---
+
+## Project Layout
+
+```text
+SoloMate/
+  frontend/
+    src/app/
+      api.ts               # HTTP + auth refresh client
+      app.component.ts     # Main standalone component state & Socket.IO client
+      app.component.html   # Views, navigation, modals, and nature/explore SVG logo
+    src/index.html         # Title & Google Fonts
+    src/styles.css         # Responsive styling, theme, animations
+    public/assets/         # Destination .webp imagery
+    proxy.conf.json        # Dev proxy (/api, /socket.io -> localhost:4000)
+  backend/
+    src/config.js          # Env config & demo mode toggle
+    src/store.js           # Mongoose schemas + local JSON demo adapter
+    src/core.js            # Helpers, validators, matching logic
+    src/modules/           # auth.js, travel.js, social.js, business.js
+    src/app.js             # Express app, Helmet CSP, CORS, rate limits, routes
+    src/server.js          # HTTP + Socket.IO server entry point
+    src/seed-data.js       # Sample local demo data
+    src/create-admin.js    # Initial admin creation script
+    src/openapi.json       # OpenAPI route catalog
+    test/                  # Backend integration tests
+  compose.yaml             # Optional local MongoDB replica set
+  Dockerfile               # Container build starter
+  package.json             # npm workspaces & scripts
+```
+
+---
+
+## Quick Start
+
+Requires **Node.js 20.19.6+** (Node 22/24 supported) and npm.
+
+```bash
 npm ci
 npm run dev
 ```
 
-Open **http://localhost:4200**. The API runs on **http://localhost:4000/api/v1**. The Angular development proxy forwards API and Socket.IO requests to the backend. Stop both processes with Ctrl+C.
+- Web app: `http://localhost:4200`
+- API: `http://localhost:4000/api/v1`
 
-You can also double-click START_DEMO.bat on Windows to install dependencies (if needed) and serve the included compiled app on http://localhost:4000. The main npm run dev workflow is recommended when editing in Antigravity.
+*(On Windows PowerShell, if `.ps1` script execution is blocked, run `npm.cmd` instead of `npm`.)*
 
-No MongoDB account is needed for this first local trial. The API generates a private JSON data file under backend/data and creates fictional sample accounts and sample departures relative to the date of first launch. Local data persists across restarts. All demo profiles and all tour prices are illustrative, not real customer records or supplier quotes.
+### Other Scripts
 
-### Try the built app without the Angular dev server
+| Command | Action |
+| --- | --- |
+| `npm test` | Run backend integration tests (`node --test`) |
+| `npm run build` | Build Angular production bundle to `frontend/dist/solomate` |
+| `npm start` | Start Express serving both API and built frontend on `http://localhost:4000` |
 
-```powershell
-npm ci
-npm run build
-npm start
-```
+### Local Demo Accounts
 
-Open **http://localhost:4000**. Express serves the Angular production bundle and the API from the same origin. If you change frontend files, rebuild before restarting. This is a local development build unless NODE_ENV is configured as production.
+Available only when running without `MONGODB_URI` (or with `DEMO_SEED=true` outside production):
 
-### Demo accounts (local only)
-
-| Account | Email | Password |
+| Role | Email | Password |
 | --- | --- | --- |
-| Traveler | fais@solomate.demo | SoloMateDemo123! |
-| Staff/admin | admin@solomate.demo | SoloMateDemo123! |
-| Traveler 2 | arjun@solomate.demo | SoloMateDemo123! |
-| Traveler 3 | diya@solomate.demo | SoloMateDemo123! |
+| Traveler | `fais@solomate.demo` | `SoloMateDemo123!` |
+| Traveler | `arjun@solomate.demo` | `SoloMateDemo123!` |
+| Traveler | `diya@solomate.demo` | `SoloMateDemo123!` |
+| Staff / Admin | `admin@solomate.demo` | `SoloMateDemo123!` |
 
-Use distinct browser profiles or private windows to test the multi-user experience. The Sign in dialog includes Traveler demo and Office demo shortcuts only when the API's demo mode is enabled. Never expose these shared credentials or demo data on a public site.
+### Connecting MongoDB
 
-## First end-to-end business test
+Copy `backend/.env.example` to `backend/.env` and provide a **replica-set** URI (required for transactions), e.g. MongoDB Atlas or local Docker (`docker compose up -d mongo`):
 
-1. Sign in as Fais. Open Find a buddy. Seeded Munnar plans produce compatibility scores.
-2. Send a connection request to Arjun. Sign in as Arjun in a second browser profile, open Connections and accept. Both users can exchange messages.
-3. Create a new travel plan, request to join it from another account, then accept as its creator. An approved trip group conversation is created.
-4. Join a community and post a message. An admin can review reports and hide a reported post.
-5. Open Our tours, view a package and select a departure; submit a booking inquiry with test phone data.
-6. Sign in as admin, open Admin dashboard > Bookings and confirm the request. Confirmed seats are deducted; cancellations release those seats. Traveler sees the updated booking and notification.
-7. Admin may create tours, add departures, close sales, track leads, suspend travelers or resolve reports.
-8. Open Contact, submit a test inquiry, and manage it from the admin Leads tab.
-
-## MongoDB setup (optional for local trial, required for real deployment)
-
-1. Create an Atlas project and suitable MongoDB deployment, or use a local replica set. Transactions are required; a standalone mongod is insufficient. Optional `docker compose up -d mongo` starts a local development replica set if Docker is installed; allow time for its health check to initiate the replica set.
-2. Copy backend/.env.example to backend/.env. Use a real Mongo URI and a strong secret; do **not** commit the .env file.
-3. For an Atlas cluster set:
-   
-   ```dotenv
-   MONGODB_URI=mongodb+srv://YOUR_USER:YOUR_PASSWORD@YOUR_CLUSTER/solomate
-   JWT_SECRET=YOUR_64_CHARACTER_RANDOM_SECRET
-   NODE_ENV=development
-   DEMO_SEED=true
-   ```
-   
-   For local Docker Mongo use `mongodb://localhost:27017/solomate?replicaSet=rs0&directConnection=true`. These are local evaluation settings; if testing a fresh database without sample accounts set DEMO_SEED=false.
-4. Restart using npm run dev. Database collections and indexes are created by Mongoose.
-5. For real customers use a new **empty database**, NODE_ENV=production, DEMO_SEED=false, a unique strong JWT secret, an HTTPS origin, network-restricted database access and backups. Never migrate local demo data into real customer data. Provision the first admin via the script below.
-
-Generate a secret:
-
-```powershell
-node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"
+```dotenv
+MONGODB_URI=mongodb://localhost:27017/solomate?replicaSet=rs0&directConnection=true
+JWT_SECRET=<random-64-char-hex-secret>
+NODE_ENV=development
+DEMO_SEED=false
+FRONTEND_ORIGIN=http://localhost:4200
 ```
 
-Create the initial admin on a fresh production-configured database using a private terminal; avoid logging the password or leaving plaintext in shell history:
-
-```powershell
-cd backend
-$env:ADMIN_EMAIL="your-admin@example.com"
-$env:ADMIN_NAME="SoloMate Office"
-$secure = Read-Host "Choose a strong admin password" -AsSecureString
-$env:ADMIN_PASSWORD=[System.Net.NetworkCredential]::new("",$secure).Password
-node src/create-admin.js
-Remove-Item Env:ADMIN_PASSWORD
-cd ..
-```
-
-Change FRONTEND_ORIGIN to the actual HTTPS application origin (not a wildcard). The server uses secure refresh cookies in production. A reverse-proxy/deployment configuration must serve both the compiled Angular site and API on the same HTTPS origin and allow WebSocket upgrades. Dockerfile is a starting point; test the image on your target host.
-
-## Tests
-
-```powershell
-npm test
-npm run build
-```
-
-The automated integration suite tests API auth, registration, token rotation, date and destination matching, join approvals, private messaging, community membership, report moderation, server-calculated prices, seat inventory, concurrent booking confirmation, blocks, staff role access and lead tracking against isolated in-memory storage. Production MongoDB transactions use a separate adapter. Test it on your own replica set before going live.
-
-## Project layout
-
-```text
-SoloMate/
-  frontend/                Angular standalone application and responsive design
-    src/app/               component, templates and authenticated API client
-    public/assets/         original generated travel illustrations
-  backend/
-    src/config.js          environment configuration
-    src/store.js           Mongoose models, local demo adapter, transaction wrapper
-    src/core.js            validators, errors, matching, common helpers
-    src/modules/           auth, travel, social/chat, business/admin APIs
-    src/app.js             Express configuration and API registration
-    src/server.js          HTTP + Socket.IO server
-    src/seed-data.js       fictional local accounts, communities, tours
-    src/create-admin.js    initial admin provisioning
-    test/                  automated integration tests
-  docs/                    API reference, architecture, Antigravity handoff
-  compose.yaml             optional local Mongo replica set
-  Dockerfile               container build starter
-  package-lock.json        locked package versions
-```
-
-## Scope and launch status
-
-This is a functional first-release MVP, **not a production-certified travel business**. Seats are not held by pending inquiries; the office confirms availability atomically. No money is charged, no travel arrangements are made, and no external identity, email, SMS or payment service is configured.
-
-Included: registration/login/refresh/logout; consent to adults-only platform; discovery/privacy settings; weighted travel matching; independent travel plans and join approvals; connection requests and private or approved-plan group messaging; community membership/posts; official tours/departures; booking requests/confirmation/cancellation; customer inquiries; alerts; block/report/moderation; admin dashboard; sample data and basic audit trail.
-
-Before public launch: verify customer-age and identity processes, email/phone verification, account recovery/deletion, hardened session revocation and rate limits, real pricing and suppliers, refund/cancellation policies, legal/insurance/transport requirements and emergency handling, privacy policy and consent, operational monitoring, backups, pagination/search optimizations, production MongoDB integration tests, accessibility/security review and a controlled pilot. Connect Razorpay in **test mode** only after business requirements and credentials are approved; do not accept live payment until verified. See docs/BUSINESS-LAUNCH.md.
-
-The generated photographs are illustrations of travel destinations, not verified pictures from actual SoloMate trips.
+For production (`NODE_ENV=production`), `MONGODB_URI`, a strong `JWT_SECRET` (32+ chars), and an HTTPS `FRONTEND_ORIGIN` are required. Create the first admin account via `node backend/src/create-admin.js` with `ADMIN_EMAIL`, `ADMIN_NAME`, and `ADMIN_PASSWORD` set in your shell environment.
